@@ -225,25 +225,27 @@ class EntityDevice:
             _t = json.loads((Path(__file__).parent / "translations" / "en.json").read_text())
             EntityDevice.checkEntity = {key: domain for domain, keys in _t.get("entity", {}).items() for key in keys}
 
-        # Get all entities for this device and group them by unique_id if they match the current device and platform
+        # Get all entities for this device and group by translation_key to detect duplicates
         entity_registry = er.async_get(self.hass)
         ed: dict[str, list[er.RegistryEntry]] = {}
         for entity in er.async_entries_for_device(entity_registry, di.id, True):
             if entity.platform == DOMAIN and (dn := self.checkEntity.get(entity.translation_key)) is not None and dn == entity.domain:
-                # Group by unique_id to identify true duplicates (same entity registered multiple times)
-                ed.setdefault(entity.unique_id, []).append(entity)
+                ed.setdefault(entity.translation_key, []).append(entity)
 
-        # check all entities - remove only true duplicates (same unique_id, multiple registrations)
-        for unique_id, entries in ed.items():
+        # Self-heal: when the old bug removed+recreated entities, duplicates may exist
+        # with the same translation_key but different unique_ids. Keep the one with the
+        # correct unique_id (matching current naming) and remove true duplicates.
+        for key, entries in ed.items():
             if len(entries) <= 1:
-                # Single entity, no duplicates to clean up
                 continue
-            _LOGGER.info("Found %d duplicate entries for unique_id %s", len(entries), unique_id)
-            # Keep the first entry, remove all others
-            entries_to_remove = entries[1:]
-            for entry in entries_to_remove:
-                _LOGGER.info("Removing duplicate entity %s (unique_id: %s)", entry.entity_id, entry.unique_id)
-                entity_registry.async_remove(entry.entity_id)
+            # The canonical unique_id the integration would generate now
+            expected_unique_id = snakecase(f"{name}_{key}")
+            # Prefer the entry whose unique_id matches the expected one; fallback to first
+            keeper = next((e for e in entries if e.unique_id == expected_unique_id), entries[0])
+            for entry in entries:
+                if entry.entity_id != keeper.entity_id:
+                    _LOGGER.info("Removing duplicate entity %s (keeping %s)", entry.entity_id, keeper.entity_id)
+                    entity_registry.async_remove(entry.entity_id)
 
     async def dataRefresh(self, _update_count: int) -> None:
         return
