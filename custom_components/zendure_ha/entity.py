@@ -225,28 +225,24 @@ class EntityDevice:
             _t = json.loads((Path(__file__).parent / "translations" / "en.json").read_text())
             EntityDevice.checkEntity = {key: domain for domain, keys in _t.get("entity", {}).items() for key in keys}
 
-        # Get all entities for this device and group them by translation_key if they match the current device and platform
+        # Get all entities for this device and group them by unique_id if they match the current device and platform
         entity_registry = er.async_get(self.hass)
         ed: dict[str, list[er.RegistryEntry]] = {}
         for entity in er.async_entries_for_device(entity_registry, di.id, True):
             if entity.platform == DOMAIN and (dn := self.checkEntity.get(entity.translation_key)) is not None and dn == entity.domain:
-                ed.setdefault(entity.translation_key, []).append(entity)
+                # Group by unique_id to identify true duplicates (same entity registered multiple times)
+                ed.setdefault(entity.unique_id, []).append(entity)
 
-        # check al entities
-        for key, entries in ed.items():
-            entityid = f"{entries[0].domain}.{name}_{key}"
-            if len(entries) == 1 and entries[0].entity_id == entityid:
+        # check all entities - remove only true duplicates (same unique_id, multiple registrations)
+        for unique_id, entries in ed.items():
+            if len(entries) <= 1:
+                # Single entity, no duplicates to clean up
                 continue
-            _LOGGER.info("Update entity %s", entityid)
-            if (found := next((x for x in entries if x.entity_id == entityid), entries[0])) is not None:
-                entries.remove(found)
-                if found.entity_id != entityid:
-                    _LOGGER.info("Updating entity %s -> %s", found.entity_id, entityid)
-                    entity_registry.async_update_entity(found.entity_id, new_entity_id=entityid)
-
-            # remove all other entities with same translation_key but different entity_id
-            for entry in entries:
-                _LOGGER.info("Removing entity %s", entry.entity_id)
+            _LOGGER.info("Found %d duplicate entries for unique_id %s", len(entries), unique_id)
+            # Keep the first entry, remove all others
+            entries_to_remove = entries[1:]
+            for entry in entries_to_remove:
+                _LOGGER.info("Removing duplicate entity %s (unique_id: %s)", entry.entity_id, entry.unique_id)
                 entity_registry.async_remove(entry.entity_id)
 
     async def dataRefresh(self, _update_count: int) -> None:
